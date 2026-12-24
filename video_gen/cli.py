@@ -524,6 +524,31 @@ def _hosted_voices(config: GenerationConfig) -> List[str]:
     return list(spec.voices)
 
 
+def warn_if_style_overpromises(config: GenerationConfig) -> None:
+    """Say so out loud when `--style realistic` cannot mean what it sounds like.
+
+    The style tiers are prompt conditioning for the diffusion backend. On the
+    procedural backend they only shift saturation, so `realistic` renders the
+    same geometric figures as `2d`, 5% flatter. Anyone who passed it is
+    expecting live action, and the README is not in front of them at render
+    time -- so the tool corrects the expectation itself, before the render
+    rather than after it.
+    """
+    if getattr(config, "style", None) != "realistic":
+        return
+    try:
+        backend = default_registry(config).select(config.backend).name
+    except Exception:  # noqa: BLE001 - a warning must never break a render
+        return
+    if backend != "procedural":
+        return
+    print("\n  !  --style realistic will NOT produce realistic video here.")
+    print("     The procedural backend renders stylised geometric figures, and")
+    print("     the style tier only lowers saturation. Photoreal output needs the")
+    print("     Stable Diffusion tier (pip install -r requirements-ml.txt), which")
+    print("     is unverified and turns lip sync off. See README > Styles.")
+
+
 def confirm_and_render(
     config: GenerationConfig,
     production: Production,
@@ -556,6 +581,8 @@ def confirm_and_render(
                 "silent_lines": last.get("silent_lines"),
             },
         )
+
+    warn_if_style_overpromises(config)
 
     print(f"\n  {len(production.shots)} shots · ~{production.estimated_duration:.0f}s of video")
     if not assume_yes and is_interactive():

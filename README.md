@@ -21,8 +21,9 @@ no GPU required.
 
 - [Install](#install) · [Quick start](#quick-start)
 - [How it works](#how-it-works) — the pipeline, stage by stage
+- [⚠️ The diffusion path is unverified](#the-diffusion-path-is-unverified) — **read before planning photoreal work**
 - [What it has](#what-it-has) — features and where they live
-- [How to use it](#how-to-use-it) — commands, flags, input formats
+- [How to use it](#how-to-use-it) — commands, flags, [styles](#styles), input formats
 - [Writing dialogue with a local LLM](#writing-dialogue-with-a-local-llm)
 - [Driving it from an agent](#driving-it-from-an-agent) — `--json`, exit codes
 - [Characters and voices](#characters-and-voices)
@@ -89,12 +90,8 @@ pixel for pixel. It buys about **1.5x** on a render; see
 python -m video_gen --doctor     # the `accelerator:` line says which is in use
 ```
 
-> ⚠️ **The diffusion path has never been executed.** PyTorch publishes no macOS
-> x86_64 wheel beyond Python 3.12, so it cannot run on the machine this was built
-> on. It is written against the documented APIs and gated behind capability
-> probes, but treat it as untested until
-> [`verify_backends.py`](verify_backends.py) passes on your hardware. Everything
-> else in this README is measured.
+See the [⚠️ note on the diffusion path](#the-diffusion-path-is-unverified)
+before relying on it for anything.
 
 ### Optional: written dialogue
 
@@ -214,6 +211,27 @@ one failure a caller cannot detect by checking whether a file appeared.
 
 ## What it has
 
+### The diffusion path is unverified
+
+> ⚠️ **Read this before the feature list.** Everything below is measured on real
+> renders **except the Stable Diffusion visual tier, which has never been
+> executed.** PyTorch publishes no macOS x86_64 wheel beyond Python 3.12, so it
+> cannot run on the machine this was built on. It is written against the
+> documented `diffusers` APIs and gated behind capability probes, but treat it
+> as untested until [`verify_backends.py`](verify_backends.py) passes on your
+> hardware.
+
+Three consequences worth knowing up front:
+
+- **`--style realistic` does not produce realistic video.** Without the model
+  stack it is a palette adjustment on stylised geometric figures, nothing more.
+  See [Styles](#styles).
+- **Lip sync and diffusion are mutually exclusive.** The audio-driven mouths
+  work on the procedural tier only — installing the model stack silently turns
+  them off. See [Lip sync and the diffusion tier](#lip-sync-and-the-diffusion-tier).
+- **Character likeness and motion need the `quality` preset.** On `draft` and
+  `standard` they are unavailable by construction, not by accident.
+
 | | |
 |---|---|
 | **Interview** | 8 questions, every default inferred from your prompt |
@@ -223,7 +241,7 @@ one failure a caller cannot detect by checking whether a file appeared.
 | **Speaker-labelled captions** | each name in that character's own colour |
 | **Score with ducking** | per-scene mood, crossfaded cues, −11 dB under speech |
 | **Formats** | ad · short film · educational · explainer |
-| **Styles** | 2D animation · 3D animated · realistic |
+| **Styles** | 2D animation · 3D animated · realistic — ⚠️ see [Styles](#styles); all three are prompt conditioning on the **unverified** diffusion tier, and change only the palette without it |
 | **Aspects** | 16:9 · 9:16 · 1:1 · 4:5 · 21:9 |
 | **Character library** | reusable across productions, with your own reference art |
 | **Written dialogue** | optional local LLM invents a cast and writes their lines |
@@ -273,7 +291,7 @@ also works — it is a shim over the `video_gen` package.
 | flag | meaning |
 |---|---|
 | `--format ad\|short\|educational\|explainer` | pacing, structure, dialogue density |
-| `--style 2d\|3d\|realistic` | anime / rendered / live-action look |
+| `--style 2d\|3d\|realistic` | prompt conditioning for the **unverified** diffusion tier. On the procedural tier that ships and runs, it only shifts saturation — `realistic` does **not** give live action. See [Styles](#styles) |
 | `--aspect 16:9\|9:16\|1:1\|4:5\|21:9` | 9:16 renders a true 720×1280 |
 | `--preset draft\|standard\|quality` | 480p / 720p / 1080p on the short side |
 | `--seconds N` | target length |
@@ -295,6 +313,27 @@ also works — it is a shim over the `video_gen` package.
 | `--llm-model NAME` | pick the model, e.g. `llama3.2:1b` (implies `--llm`) |
 | `--yes` / `-y` | accept every default; automatic when stdin is not a TTY |
 | `--verbose` | debug logging |
+
+### Styles
+
+`--style` takes `2d`, `3d` or `realistic`. **These are not three engines**, and
+on the tier that actually ships today they are barely three styles.
+
+Each tier supplies a prompt suffix and a negative prompt for the **diffusion
+backend**, plus a saturation multiplier for the **procedural backend**. Since
+[the diffusion tier is unverified](#the-diffusion-path-is-unverified) and
+cannot run at all on some machines, the honest summary is:
+
+| | with the model stack (unverified) | without it (what ships and runs) |
+|---|---|---|
+| `2d` | cel-shaded / anime prompt conditioning | saturation ×1.15, line art on |
+| `3d` | stylised render prompt conditioning | saturation ×1.05 |
+| `realistic` | photoreal prompt conditioning | **saturation ×0.95. That is the entire difference.** |
+
+So on a stock install, `--style realistic` renders the same geometric figures as
+`--style 2d`, 5% less saturated. It does not produce live action, footage, or
+people. If you need photoreal output, this is not the tool — see
+[Honest limits](#honest-limits).
 
 ### The three input formats
 
@@ -572,9 +611,28 @@ lines closes it, which is what makes a shot/reverse-shot pair read correctly.
 It scales with framing: a wide shot animates a couple of hundred pixels, a close
 shot a few thousand. On a wide shot it is genuinely subtle.
 
-Only backends that report where mouths are get this, and today that is the
-procedural tier alone — `MouthAnchor` is part of the backend seam, so a future
-backend can opt in without the renderer changing.
+### Lip sync and the diffusion tier
+
+**These two features cannot be used together.** Lip sync needs a backend to
+report where the mouths are, and only the procedural backend does:
+`ProceduralBackend` fills `ShotVisual.mouths` from the same function that staged
+the figures, while `DiffusionBackend.render()` never populates it. The renderer
+then finds an empty list and composites no mouths.
+
+Nothing errors and nothing warns — the feature simply stops happening. So
+installing the model stack to get better-looking visuals **silently removes
+mouth movement**, and the combination most people actually want, a
+photoreal character whose mouth matches the dialogue, is not available at any
+setting:
+
+| | visuals | lip sync |
+|---|---|---|
+| procedural (default) | stylised figures | ✅ audio-driven |
+| diffusion (unverified) | Stable Diffusion stills | ❌ none |
+
+`MouthAnchor` is part of the backend seam, so a future backend can opt in
+without the renderer changing. Until one does, treat this as a choice between
+the two, not a trade you can avoid.
 
 ---
 
@@ -798,7 +856,7 @@ docker run --rm -v "$PWD/output:/work/output" video-gen --self-test
 | motion | AnimateDiff / SVD clips | camera moves over stills |
 | voices | neural TTS, or hosted TTS | **system voices — fully working, 26 on macOS, up to 36 on Linux** |
 | score | hosted model (opt-in, paid) | **synthesised pads per scene mood — fully working** |
-| lip sync | — | **audio-driven mouths on the procedural tier — fully working** |
+| lip sync | ❌ **lost** — diffusion reports no mouth positions | **audio-driven mouths on the procedural tier — fully working** |
 | frame throughput | — | **native accelerator, optional, ~1.5x** |
 | dialogue writing | **local LLM via Ollama — working, no GPU needed** | deterministic screenwriter |
 
@@ -938,8 +996,16 @@ streams, not about what a function returns in-process.
 - **A long prose story gains no invented dialogue.** Above ~60 words the writers'
   room is deliberately not asked, because adding speech would mean replacing the
   narration you wrote.
-- **The procedural tier is stylised**, deliberately: geometric figures, no lip
-  sync, no limb animation.
+- **The procedural tier is stylised**, deliberately: geometric figures and no
+  limb animation. It does have lip sync.
+- **`--style realistic` is not a realistic renderer.** Without the model stack
+  it is a 5% saturation drop on those same geometric figures. See
+  [Styles](#styles).
+- **Lip sync and diffusion are mutually exclusive**, silently. See
+  [Lip sync and the diffusion tier](#lip-sync-and-the-diffusion-tier).
+- **Character likeness and motion require `--preset quality`.** IP-Adapter and
+  the AnimateDiff adapter are both SD1.5-only, and `draft`/`standard` run
+  SD-Turbo, so those tiers are not offered there.
 - **`--seconds` is a target, not a guarantee.** Measured audio owns the clock,
   so the real length is whatever the dialogue takes to speak. A 30 s target
   typically lands between 20 and 30 s.

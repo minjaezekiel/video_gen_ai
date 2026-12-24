@@ -12,9 +12,17 @@ as untested until `verify_backends.py` passes somewhere real.
 Capability tiers, in the order they degrade:
 
   TRAIN     LoRA character training                     CUDA, ~8-12 GB VRAM
-  MOTION    AnimateDiff / SVD short clips               >= 8 GB VRAM in practice
-  IDENTITY  IP-Adapter conditioning on a reference      any device that runs SD
+  MOTION    AnimateDiff / SVD short clips               SD1.5 base + >= 8 GB VRAM
+  IDENTITY  IP-Adapter conditioning on a reference      SD1.5 base
   STILL     plain text-to-image                         any device that runs SD
+
+Note the SD1.5 requirement on the middle two: both adapters are SD1.5-only, and
+only the `quality` preset loads an SD1.5 checkpoint. On `draft` and `standard`
+(SD-Turbo) this backend renders stills and nothing else. See SD15_BASES.
+
+This backend never reports mouth positions, so **lip sync does not run on the
+diffusion tier** -- `ShotVisual.mouths` stays empty and the renderer composites
+no mouths. That is a known gap, not an oversight; see the README.
 """
 
 from __future__ import annotations
@@ -39,6 +47,24 @@ MOTION_MODELS = {
 #: IP-Adapter gives cross-shot character likeness without any training.
 IP_ADAPTER_REPO = "h94/IP-Adapter"
 IP_ADAPTER_WEIGHTS = "ip-adapter_sd15.bin"
+
+#: Both adapters above are trained against the **SD1.5 UNet**: IP-Adapter ships
+#: as `ip-adapter_sd15.bin`, and `animatediff-motion-adapter-v1-5-2` is an SD1.5
+#: motion module. Attaching either to SD-Turbo -- an SD2.1 architecture, and
+#: what the `draft` and `standard` presets load -- fails at load time.
+#:
+#: That failure used to surface only as a mid-render warning, after the models
+#: had been downloaded, with the render silently continuing at a lower tier: a
+#: user on the default preset would ask for character consistency, see
+#: "characters will drift between shots" scroll past, and get a film whose cast
+#: changed face every shot. Checking the base checkpoint up front means
+#: `capabilities()` never offers what this checkpoint cannot do, so the renderer
+#: degrades deliberately instead of by accident.
+#:
+#: In practice: IDENTITY and MOTION need `--preset quality`.
+SD15_BASES = ("stable-diffusion-v1-5", "stable-diffusion-v1.5", "sd-v1-5", "sd15")
+
+DEFAULT_MODEL = "stabilityai/sd-turbo"
 
 
 def _probe():
@@ -92,15 +118,31 @@ class DiffusionBackend:
     def capabilities(self) -> Set[str]:
         if not self.available():
             return set()
-        caps = {STILL, IDENTITY}
-        # Motion and training are gated on real VRAM, not on the import working:
-        # offering them on a 4 GB card produces an OOM mid-render instead of a
-        # graceful downgrade to stills.
-        if self.enable_motion and self._has_vram(8):
-            caps.add(MOTION)
+        caps = {STILL}
+        # IDENTITY and MOTION both ride on SD1.5-only adapters, so they are
+        # gated on the base checkpoint before anything else is considered --
+        # see SD15_BASES.
+        if self.base_is_sd15():
+            caps.add(IDENTITY)
+            # Motion and training are gated on real VRAM, not on the import
+            # working: offering them on a 4 GB card produces an OOM mid-render
+            # instead of a graceful downgrade to stills.
+            if self.enable_motion and self._has_vram(8):
+                caps.add(MOTION)
         if self.device == "cuda" and self._has_vram(10):
             caps.add(TRAIN)
         return caps
+
+    def model_id(self) -> str:
+        """The base checkpoint this backend would load."""
+        if self.config is None:
+            return DEFAULT_MODEL
+        return str(self.config.preset_data["model"])
+
+    def base_is_sd15(self) -> bool:
+        """Whether the base checkpoint can carry the SD1.5-only adapters."""
+        lowered = self.model_id().lower()
+        return any(marker in lowered for marker in SD15_BASES)
 
     def _has_vram(self, gigabytes: float) -> bool:
         if not self._probe:
@@ -125,7 +167,13 @@ class DiffusionBackend:
                 "unavailable: torch/diffusers not importable "
                 "(no macOS x86_64 wheel beyond py3.12) — pip install -r requirements-ml.txt"
             )
-        return f"Stable Diffusion on {self.device}; capabilities {sorted(self.capabilities())}"
+        detail = f"Stable Diffusion on {self.device}; capabilities {sorted(self.capabilities())}"
+        if not self.base_is_sd15():
+            detail += (
+                f"\n        no identity or motion: {self.model_id()} is not SD1.5, and both"
+                "\n        adapters are SD1.5-only — use --preset quality for those tiers"
+            )
+        return detail
 
     # -- loading ----------------------------------------------------------- #
 
@@ -133,7 +181,7 @@ class DiffusionBackend:
         if self._pipe is not None or self._failed or not self._probe:
             return self._pipe
         torch, _ = self._probe
-        model_id = str((self.config.preset_data["model"] if self.config else "stabilityai/sd-turbo"))
+        model_id = self.model_id()
         try:
             from diffusers import AutoPipelineForText2Image
 
@@ -161,6 +209,15 @@ class DiffusionBackend:
         """Load IP-Adapter lazily; only shots with a reference image need it."""
         if self._ip_adapter_loaded:
             return True
+        if not self.base_is_sd15():
+            # Checked before the download, not after: the weights are ~700 MB
+            # and cannot attach to this checkpoint whatever happens next.
+            LOGGER.warning(
+                "IP-Adapter needs an SD1.5 base; %s is not one, so characters will "
+                "drift between shots. Use --preset quality for character likeness.",
+                self.model_id(),
+            )
+            return False
         try:
             pipe.load_ip_adapter(
                 IP_ADAPTER_REPO, subfolder="models", weight_name=IP_ADAPTER_WEIGHTS
@@ -173,12 +230,23 @@ class DiffusionBackend:
     def _load_motion(self):
         if self._motion_pipe is not None or not self._probe:
             return self._motion_pipe
+        if not self.base_is_sd15():
+            # capabilities() already withholds MOTION in this case, so reaching
+            # here means a caller forced it. Refuse before the adapter download
+            # rather than after it fails to attach.
+            LOGGER.warning(
+                "AnimateDiff needs an SD1.5 base; %s is not one. Falling back to "
+                "camera motion over stills — use --preset quality for motion clips.",
+                self.model_id(),
+            )
+            self.enable_motion = False
+            return None
         torch, _ = self._probe
         try:
             from diffusers import AnimateDiffPipeline, MotionAdapter
             from diffusers.schedulers import DDIMScheduler
 
-            base = str(self.config.preset_data["model"]) if self.config else "runwayml/stable-diffusion-v1-5"
+            base = self.model_id()
             adapter = MotionAdapter.from_pretrained(MOTION_MODELS["animatediff"])
             pipe = AnimateDiffPipeline.from_pretrained(
                 base,

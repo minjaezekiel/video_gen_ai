@@ -79,7 +79,7 @@ Useful flags:
 | flag | values |
 |---|---|
 | `--format` | `ad` · `short` · `educational` · `explainer` — pacing and structure |
-| `--style` | `2d` · `3d` · `realistic` |
+| `--style` | `2d` · `3d` · `realistic` — palette only without the model stack; `realistic` is **not** live action, see Limits |
 | `--aspect` | `16:9` · `9:16` · `1:1` · `4:5` · `21:9` |
 | `--preset` | `draft` (480p) · `standard` (720p) · `quality` (1080p) |
 | `--seconds N` | target length — advisory, not exact |
@@ -246,9 +246,21 @@ is there; the pure-Python path is the default and produces the same pixels.
   highlighting; do not cut on them. The cue timings themselves are measured.
 - **Lip sync is amplitude, not visemes**, and on a wide shot it is subtle. Do
   not describe it as speech-accurate mouth animation.
+- **`--style realistic` does not render realistic video.** On the procedural
+  tier — the only one that ships working — it lowers saturation by 5% and
+  nothing else. A user asking for a realistic or live-action look wants
+  something this tool cannot produce: say so **before** rendering, not after.
+- **Lip sync and diffusion are mutually exclusive.** Only the procedural
+  backend reports mouth positions, so installing the model stack silently
+  turns mouth movement off. Stylised figures that talk, or Stable Diffusion
+  stills that do not — never a photoreal character in sync with the dialogue.
+- **Character likeness and motion need `--preset quality`.** IP-Adapter and the
+  AnimateDiff adapter are SD1.5-only, and `draft`/`standard` load SD-Turbo, so
+  `--doctor` will not offer those tiers there.
 - The Stable Diffusion path needs `pip install -r requirements-ml.txt` and has
   never been executed on the development machine. Treat it as untested until
-  `verify_backends.py` passes on your hardware.
+  `verify_backends.py` passes on your hardware. Do not promise a user output
+  from it that you have not seen.
 
 ## Worked examples
 
