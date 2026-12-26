@@ -241,8 +241,9 @@ already carried through the model, the store and `ShotRequest`.
   add InstantID/PhotoMaker as alternatives once there is hardware to compare on.
 - **img2img shot continuity**: seed each shot from the previous one at low
   strength so a scene holds its look. Cheap, and a large perceived win.
-- **LTX-Video / Wan 2.x** as motion backends alongside AnimateDiff — both are
-  more consumer-GPU-friendly than SVD.
+- **Wan 2.2 5B and LTX-Video** beside the Wan 2.1 1.3B backend, for GPUs with
+  more headroom. Wan 2.2 5B also takes a first frame, which would let one shot
+  continue from the last and a character keep their face.
 - **Style-tier checkpoints**: an anime checkpoint for `2d` and a photoreal one
   for `realistic`, rather than prompt conditioning alone.
 

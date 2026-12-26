@@ -16,6 +16,7 @@ import sys
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence
 
+from . import sapi
 from .model import Character, VoiceProfile, stable_seed
 
 LOGGER = logging.getLogger("video_gen.casting")
@@ -138,6 +139,8 @@ def system_tts_command() -> Optional[str]:
     """The host's offline speech synthesiser, if any."""
     if sys.platform == "darwin" and shutil.which("say"):
         return "say"
+    if sapi.available():
+        return sapi.COMMAND
     for candidate in ("espeak-ng", "espeak"):
         if shutil.which(candidate):
             return candidate
@@ -287,6 +290,12 @@ def discover_voices(language: str = "en") -> List[SystemVoice]:
     command = system_tts_command()
     if command is None:
         return []
+    if command == sapi.COMMAND:
+        return [
+            SystemVoice(v["name"], locale=v["locale"], gender=v["gender"], age=v["age"])
+            for v in sapi.list_voices()
+            if v["locale"].lower().startswith(language.lower())
+        ]
     if command != "say":
         return discover_espeak_voices(command, language)
     try:

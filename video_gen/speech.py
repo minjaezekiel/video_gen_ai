@@ -1,6 +1,8 @@
 """Per-character speech synthesis.
 
-Fallback chain per line: neural TTS -> the host synthesiser -> timed silence.
+Fallback chain per line: the host voice the character was cast in -> neural TTS
+-> any host voice -> timed silence. The neural model has a single speaker, so
+putting it first gave every character the same voice as soon as torch existed.
 Whatever produces the audio, the *measured* duration is returned, because shot
 length is derived from it -- guessing from word count is what made the original
 pipeline drift out of sync.
@@ -19,6 +21,7 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
+from . import sapi
 from .casting import system_tts_command
 from .model import VoiceProfile
 
@@ -286,7 +289,10 @@ class SpeechSynthesizer:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         raw = out_path.with_suffix(".raw.wav")
         try:
-            if self.command == "say":
+            if self.command == sapi.COMMAND:
+                sapi.speak(text, voice.voice, voice.rate, raw, gender=voice.gender)
+                argv = []
+            elif self.command == "say":
                 argv = ["say", "-r", str(int(180 * voice.rate))]
                 if voice.voice:
                     argv += ["-v", voice.voice]
@@ -302,13 +308,14 @@ class SpeechSynthesizer:
                 if voice.voice:
                     argv += ["-v", voice.voice]
                 argv += ["-w", str(raw), text]
-            subprocess.run(argv, check=True, capture_output=True, timeout=180)
+            if argv:
+                subprocess.run(argv, check=True, capture_output=True, timeout=180)
             samples, rate = read_wav(raw)
             if samples.size < 8:
                 return None
-            # `say` has no pitch flag, so shaping happens here. espeak already
-            # applied -p, so it only needs level matching.
-            if self.command == "say":
+            # `say` and SAPI have no pitch flag, so shaping happens here. espeak
+            # already applied -p, so it only needs level matching.
+            if self.command in ("say", sapi.COMMAND):
                 samples = apply_pitch(samples, voice.pitch)
             write_wav(out_path, normalize(samples), rate)
             return out_path, len(samples) / rate
@@ -426,6 +433,14 @@ class SpeechSynthesizer:
             if result is not None:
                 with self._lock:
                     self.voiced_lines += 1
+                return result
+
+        if self.command is not None and voice.voice:
+            result = self._speak_system(text, voice, out_path)
+            if result is not None:
+                with self._lock:
+                    self.voiced_lines += 1
+                    self.engine_name = self.engine_name or self.command
                 return result
 
         if self.allow_neural:

@@ -31,8 +31,10 @@ Last updated: 2026-08-23 · v3 (writers' room)
 | 16. Native accelerator (v3.3) | ✅ done | optional PyO3 + rayon crate for the per-frame loops; compared against Pillow to ±1 |
 | 17. Parallel shots, caches, resume | ✅ done | `--jobs`, audio cache, content-hash `--resume`, `--batch` |
 | 18. Subtitles and lip sync | ✅ done | `.srt`/`.vtt` with estimated word timings; audio-driven mouths |
+| 19. Windows speech | ✅ done | SAPI and OneCore voices through COM; verified on Windows 11 |
+| 20. Wan video backend | ✅ done | `--backend wan`; **verified on one GPU** (Radeon 780M, Windows, Vulkan) |
 
-**Tests: 395 passing** (353 fast in ~36 s, 42 slow: live renders and CLI
+**Tests: 408 passing** (366 fast in ~36 s, 42 slow: live renders and CLI
 subprocess round trips, ~3.5 min). The whole suite also passes with
 `VIDEO_GEN_NO_FASTPATH=1`, which is the default install.
 
@@ -223,6 +225,7 @@ video_gen/
   speech.py        SpeechSynthesizer, apply_rate/apply_pitch/normalize, wav IO
   music.py         MOODS, render_bed(), score_timeline(), duck(), mood_for()
   providers.py     opt-in hosted provider config; presets, templating, extraction
+  sapi.py          Windows voices over COM
   agent.py         the --json contract: payloads, exit codes, CommandResult
   fastpath.py      the accelerator seam: native if built, Pillow/NumPy if not
   subtitles.py     .srt and .vtt from measured timings; word-timing estimate
@@ -237,6 +240,7 @@ video_gen/
     base.py        VisualBackend Protocol, ShotRequest, ShotVisual, BackendRegistry
     procedural.py  ProceduralBackend: environments + staged figures (always available)
     mock.py        MockBackend: deterministic fake claiming every capability
+    wan.py         WanBackend: Wan 2.1 via stable-diffusion.cpp, GPU limits, --setup-wan
     diffusion.py   DiffusionBackend: SD + IP-Adapter + AnimateDiff  ⚠️ UNVERIFIED
 
 video_generator.py  compatibility shim

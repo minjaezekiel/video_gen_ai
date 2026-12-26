@@ -7,13 +7,23 @@ different voice for every character. Entirely offline.
 python -m video_gen
 ```
 
+[![A boy in a red t-shirt chases an orange cat from an oak tree, across a meadow, to a white cottage, and hugs it](docs/the-boy-and-the-cat.gif)](docs/the-boy-and-the-cat.mp4)
+
+*[The Boy and the Cat](docs/the-boy-and-the-cat.mp4) (32 s, with sound; click to
+watch). Every shot was generated offline on a laptop's integrated GPU with
+`--backend wan`, from [this screenplay](video_scripts/the-boy-and-the-cat.md),
+and nothing was retouched. See
+[Realistic video with Wan](#realistic-video-with-wan) for what it takes. The
+default backend needs no GPU and draws stylised figures instead.*
+
 You describe what you want. It asks a few questions, writes a screenplay, casts a
 voice per character, and renders an MP4 with spoken dialogue, captions, camera
 moves and a score that ducks under the speech. The screenplay stays on disk as
 markdown you can edit and re-render.
 
 For ads, short films, explainers and educational video. No API keys, no network,
-no GPU required.
+no GPU required. With a GPU, it can also draw
+[realistic moving shots with Wan](#realistic-video-with-wan), still offline.
 
 ---
 
@@ -21,6 +31,7 @@ no GPU required.
 
 - [Install](#install) · [Quick start](#quick-start)
 - [How it works](#how-it-works) — the pipeline, stage by stage
+- [Realistic video with Wan](#realistic-video-with-wan) — an open video model on your own GPU
 - [⚠️ The diffusion path is unverified](#the-diffusion-path-is-unverified) — **read before planning photoreal work**
 - [What it has](#what-it-has) — features and where they live
 - [How to use it](#how-to-use-it) — commands, flags, [styles](#styles), input formats
@@ -49,6 +60,19 @@ to download. Seven runtime dependencies, all of them imported.
 
 Installing puts `video-gen` on your PATH; `python -m video_gen` is identical and
 needs no install at all.
+
+**On Windows with Python 3.15**, that install fails: moviepy requires Pillow
+older than 12, and those versions have no Windows build for 3.15. Use Python
+3.14 or older, or install around the pin (this is how the Windows results here
+were produced):
+
+```powershell
+pip install "numpy<3" pillow PyYAML soundfile imageio imageio-ffmpeg proglog decorator python-dotenv
+pip install --no-deps moviepy
+```
+
+Voices need nothing extra on macOS or Windows. Windows uses its built-in ones;
+add more in *Settings > Time & language > Speech*.
 
 **On Linux, also install a speech synthesiser** or every character will be
 silent — see [Linux and containers](#linux-and-containers).
@@ -209,6 +233,54 @@ one failure a caller cannot detect by checking whether a file appeared.
 
 ---
 
+## Realistic video with Wan
+
+[Wan 2.1](https://github.com/Wan-Video/Wan2.1) is an open text-to-video model.
+`--backend wan` runs its 1.3B version locally through
+[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), which uses
+Vulkan. No PyTorch or CUDA is involved. It has been run on **one** GPU, an AMD
+Radeon 780M (integrated) on Windows 11; other vendors should work but are untested.
+
+```bash
+python -m video_gen --setup-wan        # once: 5.3 GB, resumable, checksummed
+python -m video_gen "..." --backend wan --style realistic
+```
+
+On macOS and Linux, install `sd-cli` yourself first and put it on PATH; that is
+untested here. Everything is stored per user (`%LOCALAPPDATA%\video_gen` on
+Windows), not in the project.
+
+It is **never chosen automatically**, because it takes minutes per shot. On the
+780M a shot is 57 frames at 512x288 and took 3.6 minutes: a 7-shot, 32-second
+film rendered in 26 minutes. Finished clips are kept, so an interrupted film
+carries on from the shot it had reached. The screenplay of that film is
+[the-boy-and-the-cat](video_scripts/the-boy-and-the-cat.md).
+
+**What to expect:** soft, slightly painterly footage at 288p to 352p,
+enlarged to the output size. Motion is convincing; faces, paws and fast limbs
+often are not. There is no lip sync. Nothing carries over between shots, so
+describe each character the same way in every shot's **Visual:** line. Writing
+those lines yourself in the saved screenplay helps more than any setting.
+
+### It is built not to crash your computer
+
+Windows resets the graphics driver when one GPU job runs longer than about two
+seconds, and a clip that is too big causes exactly that. During development an
+81-frame 480p clip did it repeatedly and then blue-screened the machine. So:
+
+- The first run times your GPU with a tiny clip and picks a size it can handle.
+  A slower GPU gets smaller clips.
+- No clip is larger than the biggest one known to run.
+- After one driver reset the GPU is left alone for the rest of the film, those
+  shots are drawn procedurally, and the output says so.
+- If the computer goes down mid-clip, the next run notices and halves the size.
+
+This makes a crash unlikely, not impossible. Save your work first. The measured
+limit is in `gpu.json` in that folder; delete it to measure again, for example
+after a driver update.
+
+---
+
 ## What it has
 
 ### The diffusion path is unverified
@@ -216,16 +288,16 @@ one failure a caller cannot detect by checking whether a file appeared.
 > ⚠️ **Read this before the feature list.** Everything below is measured on real
 > renders **except the Stable Diffusion visual tier, which has never been
 > executed.** PyTorch publishes no macOS x86_64 wheel beyond Python 3.12, so it
-> cannot run on the machine this was built on. It is written against the
+> could not run on the machine this was built on. It is written against the
 > documented `diffusers` APIs and gated behind capability probes, but treat it
 > as untested until [`verify_backends.py`](verify_backends.py) passes on your
 > hardware.
 
 Three consequences worth knowing up front:
 
-- **`--style realistic` does not produce realistic video.** Without the model
-  stack it is a palette adjustment on stylised geometric figures, nothing more.
-  See [Styles](#styles).
+- **`--style realistic` does not produce realistic video on its own.** Without
+  a model it is a palette adjustment on stylised geometric figures. Add
+  [`--backend wan`](#realistic-video-with-wan).
 - **Lip sync and diffusion are mutually exclusive.** The audio-driven mouths
   work on the procedural tier only — installing the model stack silently turns
   them off. See [Lip sync and the diffusion tier](#lip-sync-and-the-diffusion-tier).
@@ -237,7 +309,7 @@ Three consequences worth knowing up front:
 | **Interview** | 8 questions, every default inferred from your prompt |
 | **Three input formats** | screenplay, prose story, or a one-line brief |
 | **Cast + shot list** | scenes, shot types, camera moves, attributed dialogue |
-| **A voice per character** | 26 castable voices on macOS, up to 36 on Linux, matched by gender/age/accent |
+| **A voice per character** | 26 castable voices on macOS, up to 36 on Linux, 3 on a stock US-English Windows, matched by gender/age/accent |
 | **Speaker-labelled captions** | each name in that character's own colour |
 | **Score with ducking** | per-scene mood, crossfaded cues, −11 dB under speech |
 | **Formats** | ad · short film · educational · explainer |
@@ -253,7 +325,7 @@ Three consequences worth knowing up front:
 | **Parallel shots** | `--jobs`; forced serial when the backend holds one model |
 | **Resume and batch** | `--resume` skips what is already current; `--batch` does a library |
 | **Native accelerator** | optional Rust for the per-frame hot loops, ~1.5x |
-| **395 tests** | 353 offline in ~36s; 42 live renders and CLI round trips |
+| **408 tests** | 366 offline in ~36s; 42 live renders and CLI round trips |
 
 Shot types (`establishing`, `wide`, `medium`, `close`, `insert`) drive both the
 image prompt and how large characters are staged, so framing genuinely changes
@@ -299,7 +371,8 @@ also works — it is a shim over the `video_gen` package.
 | `--title`, `--output` | name the film and the file |
 | `--prompt TEXT` | the prompt, if you would rather not use the positional |
 | `--prompt-file PATH` | read the prompt from a file |
-| `--backend NAME` | force a visual backend (see `--doctor`) |
+| `--backend NAME` | force a visual backend, e.g. `wan` (see `--doctor`) |
+| `--setup-wan` | download the Wan video model and its runtime (5.3 GB) |
 | `--music-backend NAME` | force a music backend (see `--doctor`) |
 | `--no-render` | write the screenplay and stop |
 | `--jobs N`, `-j N` | shots to render at once (0 = from the CPU count) |
@@ -332,8 +405,8 @@ cannot run at all on some machines, the honest summary is:
 
 So on a stock install, `--style realistic` renders the same geometric figures as
 `--style 2d`, 5% less saturated. It does not produce live action, footage, or
-people. If you need photoreal output, this is not the tool — see
-[Honest limits](#honest-limits).
+people. For that, use [`--backend wan`](#realistic-video-with-wan), which reads
+the same style prompts.
 
 ### The three input formats
 
@@ -629,6 +702,7 @@ setting:
 |---|---|---|
 | procedural (default) | stylised figures | ✅ audio-driven |
 | diffusion (unverified) | Stable Diffusion stills | ❌ none |
+| wan | realistic moving clips | ❌ none |
 
 `MouthAnchor` is part of the backend seam, so a future backend can opt in
 without the renderer changing. Until one does, treat this as a choice between
@@ -854,7 +928,7 @@ docker run --rm -v "$PWD/output:/work/output" video-gen --self-test
 | visuals | Stable Diffusion | composed environments + staged figures |
 | character likeness | IP-Adapter from your reference image | stable per-character colour and staging |
 | motion | AnimateDiff / SVD clips | camera moves over stills |
-| voices | neural TTS, or hosted TTS | **system voices — fully working, 26 on macOS, up to 36 on Linux** |
+| voices | neural TTS, or hosted TTS | **system voices — fully working, 26 on macOS, up to 36 on Linux, 3 on stock Windows** |
 | score | hosted model (opt-in, paid) | **synthesised pads per scene mood — fully working** |
 | lip sync | ❌ **lost** — diffusion reports no mouth positions | **audio-driven mouths on the procedural tier — fully working** |
 | frame throughput | — | **native accelerator, optional, ~1.5x** |
@@ -875,7 +949,7 @@ Intel Mac, 16 GB, CPU-only, procedural backend:
 | the same, re-rendered after an edit | **7.7 s** |
 | vertical ad, 720×1280 | 15.5 s |
 | dialogue for a 30 s film (`--llm`, llama3.2:1b) | 8–20 s |
-| test suite — 353 offline tests | ~36 s |
+| test suite — 366 offline tests | ~36 s |
 | test suite — everything, incl. 42 live renders | ~3.5 min |
 
 Faster than real time without a GPU. See [Performance](#performance) for what
@@ -909,7 +983,7 @@ and warns loudly if any were not:
 
 Causes, in order of likelihood:
 
-- **No synthesiser found.** macOS ships `say`. On Linux `apt install espeak-ng`.
+- **No synthesiser found.** macOS ships `say` and Windows ships SAPI voices. On Linux `apt install espeak-ng`.
   Otherwise install `requirements-ml.txt` for neural TTS.
 - **A character has no voice.** Check `characters/<id>.md`; run `--cast <id>` to
   re-roll, or set `voice:` by hand.
@@ -941,7 +1015,7 @@ can tell after the fact whether a given file was ever going to have sound.
 ## Tests
 
 ```bash
-pytest test.py            # 353 offline tests, ~36 s
+pytest test.py            # 366 offline tests, ~36 s
 pytest test.py -m slow    # 42 live renders and CLI round trips, ~3.5 min
 pytest test.py -m ''      # everything
 
@@ -983,7 +1057,9 @@ streams, not about what a function returns in-process.
 - **This is not Sora, Veo, Kling or Seedance.** Those are datacenter models. The
   best open models that run on consumer hardware (Wan 2.x, LTX-Video, CogVideoX,
   SVD, AnimateDiff) produce 2–5 second clips at 480–720p with visible artifacts,
-  and multi-shot character consistency is an open research problem.
+  and multi-shot character consistency is an open research problem. The Wan 2.1
+  1.3B tier here is the small end of that, and an integrated GPU runs it below
+  its native resolution.
 - **"3D" is a look, not geometry.** The style tiers are checkpoint and prompt
   conditioning on one image pipeline. There is no 3D engine.
 - **A brief cannot become a full script without an LLM.** Deterministically the
@@ -998,7 +1074,7 @@ streams, not about what a function returns in-process.
   narration you wrote.
 - **The procedural tier is stylised**, deliberately: geometric figures and no
   limb animation. It does have lip sync.
-- **`--style realistic` is not a realistic renderer.** Without the model stack
+- **`--style realistic` is not a realistic renderer.** Without `--backend wan`
   it is a 5% saturation drop on those same geometric figures. See
   [Styles](#styles).
 - **Lip sync and diffusion are mutually exclusive**, silently. See
@@ -1044,7 +1120,7 @@ with the optional model stack.
 The optional accelerator needs a Rust toolchain to build from source and is
 never required; `pip install -r requirements.txt` is pure Python.
 
-Developed and tested on Python 3.13 (macOS) and built in a 3.12 container;
+Developed and tested on Python 3.13 (macOS) and 3.15 (Windows 11), and built in a 3.12 container;
 3.9–3.11 are declared from the syntax used and are not exercised by CI.
 
 On Linux, `espeak-ng` for voices — see

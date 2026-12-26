@@ -194,7 +194,7 @@ class BackendRegistry:
 
 
 def default_registry(config=None) -> BackendRegistry:
-    """The stock backend set: diffusion if possible, procedural always."""
+    """Diffusion if possible, procedural always, Wan when asked for by name."""
     from .procedural import ProceduralBackend
 
     backends: List[VisualBackend] = []
@@ -205,4 +205,7 @@ def default_registry(config=None) -> BackendRegistry:
     except Exception as exc:  # noqa: BLE001 - importing it must never break the CLI
         LOGGER.debug("diffusion backend unavailable at import: %s", exc)
     backends.append(ProceduralBackend(config))
+    from .wan import WanBackend
+
+    backends.append(WanBackend(config))
     return BackendRegistry(backends)

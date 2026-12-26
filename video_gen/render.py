@@ -13,6 +13,7 @@ Two invariants drive the design:
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import logging
 import math
@@ -64,6 +65,10 @@ _MOVES: Dict[str, Tuple[float, float, Tuple[float, float], Tuple[float, float]]]
     # Never perfectly locked: a completely static frame reads as a freeze.
     "static": (1.02, 1.0, (0.5, 0.52), (0.5, 0.48)),
 }
+
+
+#: How far a motion clip may be slowed to cover its shot.
+MIN_CLIP_SPEED = 0.65
 
 
 @dataclass
@@ -175,6 +180,8 @@ def is_current(production, config: GenerationConfig, output: Path) -> bool:
     for record in reversed(production.renders or []):
         if record.get("content_hash") != wanted:
             continue
+        if record.get("fallback_shots"):
+            continue  # some shots are stand-ins, so it is not finished
         try:
             if Path(str(record.get("output", ""))).resolve() == output.resolve():
                 return True
@@ -301,6 +308,8 @@ class FilmRenderer:
         # Scratch for intermediate audio only; nothing the user keeps lands here.
         self.temp_dir = Path(tempfile.mkdtemp(prefix="video_gen_"))
         self._cleaned = False
+        #: Shots the chosen backend could not draw and the procedural one did.
+        self.fallback_shots: List[int] = []
 
     # -- lifecycle --------------------------------------------------------- #
 
@@ -458,8 +467,13 @@ class FilmRenderer:
             from .visuals.procedural import ProceduralBackend
 
             visual = ProceduralBackend(self.config).render(request)
+            self.fallback_shots.append(shot.index)
+            # Not cached: stored under this backend's key, a stand-in drawn after
+            # one bad run would be served as the real picture for ever after.
+            return visual
 
-        # Only stills are cached; a frame sequence is large and rarely reused.
+        # Only stills are cached here. A backend whose clips are expensive
+        # caches its own, because only it knows what decides their content.
         if visual.image is not None and not visual.is_motion:
             try:
                 # compress_level=1 rather than Pillow's default 6: writing five
@@ -559,14 +573,25 @@ class FilmRenderer:
         out_w, out_h = self.config.resolution
 
         if visual.is_motion and visual.frames:
-            frames = [cover_resize(f, (out_w, out_h)) for f in visual.frames]
+            frames = visual.frames
             rate = visual.frame_rate or self.config.fps
-            buffers = [f.convert("RGB").tobytes() for f in frames]
+            # A clip a little short of its dialogue is slowed to fit, which
+            # nobody notices; only past that does it have to turn around.
+            rate = max(rate * MIN_CLIP_SPEED, min(rate, len(frames) / max(0.1, duration)))
+            period = max(1, 2 * (len(frames) - 1))
+
+            # Resized as they are played. Every shot stays alive until the film
+            # is encoded, so holding each clip at output size costs gigabytes.
+            @functools.lru_cache(maxsize=2)
+            def resized(index: int) -> bytes:
+                return cover_resize(frames[index], (out_w, out_h)).tobytes()
 
             def from_frames(t: float) -> bytes:
-                # Hold the last frame if the clip is shorter than the dialogue.
-                index = min(len(buffers) - 1, max(0, int(t * rate)))
-                return buffers[index]
+                # A clip far shorter than its dialogue plays back and forth. Holding
+                # the last frame reads as the film having frozen, and cutting
+                # back to the first reads as a glitch.
+                index = max(0, int(t * rate)) % period
+                return resized(min(index, period - index))
 
             return from_frames
 
@@ -1001,6 +1026,8 @@ class FilmRenderer:
             "per_shot_s": per_shot,
             "cast": {c.name: c.voice.voice for c in production.speaking_cast},
         }
+        if self.fallback_shots:
+            record["fallback_shots"] = sorted(self.fallback_shots)
         record["content_hash"] = content_hash(production, self.config)
         if self.subtitle_files:
             record["subtitles"] = [str(path) for path in self.subtitle_files]

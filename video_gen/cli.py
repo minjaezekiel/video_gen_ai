@@ -173,6 +173,7 @@ def command_doctor(config: GenerationConfig) -> CommandResult:
     if not speech_ok:
         print("        -> renders will have subtitles but NO audible dialogue.")
         print("           macOS: `say` should already exist. Linux: install espeak-ng.")
+        print("           Windows: add a voice in Settings > Time & language > Speech.")
         print("           Or install requirements-ml.txt for neural TTS.")
 
     # Same rule as speech: a reachable server is not a working writers' room,
@@ -206,9 +207,6 @@ def command_doctor(config: GenerationConfig) -> CommandResult:
     print(f"        config: {source if source else 'none — run --init-providers to create one'}")
 
     print(f"\n  selected    : visual={selected_visual}  music={selected_music}")
-    print("\n  NOTE Diffusion needs torch, which has no macOS x86_64 wheel beyond")
-    print("       Python 3.12. On this machine the procedural backend is the only")
-    print("       one that can run; see decision.md for the full explanation.")
     print("=" * 76)
 
     return CommandResult(
@@ -411,6 +409,33 @@ def command_import_character(
     return CommandResult(EXIT_OK, {"character": character_payload(member)})
 
 
+def command_setup_wan() -> CommandResult:
+    """Fetch the runtime and weights behind `--backend wan`."""
+    from .visuals import wan
+
+    print(f"\nInstalling Wan 2.1 into {wan.data_dir()} (5.3 GB)\n")
+    try:
+        wan.setup()
+    except Exception as exc:  # noqa: BLE001 - a dropped download is not a traceback
+        print(f"\n✗ {exc}")
+        return fail(EXIT_FAILED, str(exc))
+    print("\n✓ Ready. Add --backend wan --style realistic to a render.")
+    return CommandResult(EXIT_OK, {"models": str(wan.models_dir()), "binary": str(wan.find_binary())})
+
+
+def split_command(command: str, windows: bool = os.name == "nt") -> List[str]:
+    """Split $EDITOR into argv without destroying Windows paths.
+
+    POSIX splitting treats a backslash as an escape, turning
+    `C:\\Tools\\edit.exe` into `C:Toolsedit.exe`.
+    """
+    if not windows:
+        return shlex.split(command)
+    if os.path.isfile(command):
+        return [command]  # an unquoted path that contains spaces
+    return [part.strip('"') for part in shlex.split(command, posix=False)]
+
+
 def command_edit(config: GenerationConfig, args: argparse.Namespace) -> CommandResult:
     """Open a screenplay in $EDITOR, then render what came back."""
     store = ProductionStore(config.scripts_dir)
@@ -430,7 +455,7 @@ def command_edit(config: GenerationConfig, args: argparse.Namespace) -> CommandR
 
     before = path.read_bytes()
     try:
-        subprocess.run([*shlex.split(editor), str(path)], check=False)
+        subprocess.run([*split_command(editor), str(path)], check=False)
     except Exception as exc:  # noqa: BLE001
         print(f"Could not run {editor!r}: {exc}")
         return fail(EXIT_FAILED, f"could not run {editor!r}: {exc}")
@@ -544,9 +569,9 @@ def warn_if_style_overpromises(config: GenerationConfig) -> None:
         return
     print("\n  !  --style realistic will NOT produce realistic video here.")
     print("     The procedural backend renders stylised geometric figures, and")
-    print("     the style tier only lowers saturation. Photoreal output needs the")
-    print("     Stable Diffusion tier (pip install -r requirements-ml.txt), which")
-    print("     is unverified and turns lip sync off. See README > Styles.")
+    print("     the style tier only lowers saturation. For photoreal moving shots")
+    print("     add --backend wan (run --setup-wan first). It takes minutes per")
+    print("     shot and has no lip sync. See README > Realistic video with Wan.")
 
 
 def confirm_and_render(
@@ -631,6 +656,10 @@ def confirm_and_render(
         print(f"  {cache_hits} line(s) reused from the audio cache")
     if sidecars:
         print(f"  subtitles: {', '.join(p.name for p in sidecars)}")
+    fallback = production.renders[-1].get("fallback_shots")
+    if fallback:
+        print(f"  ⚠ {visual_backend} failed on shot(s) {fallback}; they were drawn "
+              "procedurally. The warnings above say why.")
     if silent:
         # Impossible to miss: this is the difference between a finished film and
         # one that plays subtitles over silence.
@@ -917,6 +946,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--llm", action="store_true", help="let a local LLM write dialogue and image prompts"
     )
     parser.add_argument("--llm-model", metavar="NAME", default="", help="e.g. llama3.2:1b")
+    parser.add_argument("--setup-wan", action="store_true",
+                        help="download the Wan video model and its runtime (5.3 GB)")
     parser.add_argument("--providers", action="store_true",
                         help="show opt-in hosted providers and their status")
     parser.add_argument("--init-providers", nargs="?", const="", metavar="PATH",
@@ -961,6 +992,8 @@ def dispatch(args: argparse.Namespace) -> CommandResult:
         print(f"Bad configuration: {exc}")
         return fail(EXIT_USAGE, str(exc))
 
+    if args.setup_wan:
+        return command_setup_wan()
     if args.import_character:
         return command_import_character(config, *args.import_character)
     if args.edit:
@@ -990,6 +1023,12 @@ def dispatch(args: argparse.Namespace) -> CommandResult:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    # Redirected output on Windows uses a legacy code page before Python 3.15,
+    # which has no tick or box characters. A film must not die on a "✓".
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+
     args = build_parser().parse_args(argv)
 
     # One prompt, three ways to give it. The positional wins because that is
@@ -1031,6 +1070,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 def _command_name(args: argparse.Namespace) -> str:
     for flag, name in (
         ("import_character", "import-character"),
+        ("setup_wan", "setup-wan"),
         ("edit", "edit"),
         ("batch", "batch"),
         ("init_providers", "init-providers"),

@@ -234,6 +234,8 @@ def render_payload(
         "audio_cache_hits": last.get("audio_cache_hits", 0),
         "content_hash": last.get("content_hash"),
         "visual_backend": visual_backend or last.get("backend"),
+        # Shots the chosen backend failed on, drawn procedurally instead.
+        "fallback_shots": last.get("fallback_shots") or [],
         "score_backend": score_backend or last.get("score_backend"),
         "speech_engine": speech_engine or last.get("speech_engine"),
         "cast": [

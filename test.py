@@ -14,11 +14,19 @@ paths be tested here despite no model ever being loaded.
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import os
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
+
+# The suite is offline by promise. With requirements-ml.txt installed, a model
+# would otherwise be fetched the first time a test spoke or drew something.
+os.environ["HF_HUB_OFFLINE"] = "1"
 
 import numpy as np
 import pytest
@@ -73,7 +81,7 @@ from video_gen.writersroom import (
 )
 from video_gen.model import NARRATOR, character_key, parse_scenes, slugify, stable_seed
 from video_gen.music import MOODS, duck, mood_for, render_bed, score_timeline
-from video_gen import agent, fastpath, providers, subtitles
+from video_gen import agent, cli, fastpath, providers, sapi, subtitles
 from video_gen import render as render_mod
 from video_gen.speech import read_wav
 from video_gen.agent import (
@@ -110,7 +118,10 @@ from video_gen.visuals import (
     ShotRequest,
     character_palette,
 )
-from video_gen.visuals.base import ShotVisual
+from video_gen.render import content_hash, is_current
+from video_gen.visuals import wan
+from video_gen.visuals.base import ShotVisual, default_registry
+from video_gen.visuals.wan import WanBackend
 
 SCRIPT = """INT. CONTROL ROOM - NIGHT
 
@@ -1015,7 +1026,7 @@ def test_camera_moves_actually_move(renderer):
         assert not np.array_equal(frame_at(0.0), frame_at(3.0)), f"{camera} produced a freeze"
 
 
-def test_motion_frames_are_played_back_and_held(renderer):
+def test_motion_frames_play_back_and_forth_rather_than_freezing(renderer):
     frames = [Image.new("RGB", (64, 36), (i * 20, 0, 0)) for i in range(5)]
     frame_at = renderer._base_renderer(
         ShotVisual("x", frames=frames, frame_rate=5.0), duration=4.0, camera="static", seed=1
@@ -1025,8 +1036,21 @@ def test_motion_frames_are_played_back_and_held(renderer):
     width, height = renderer.config.resolution
     assert len(frame_at(0.0)) == width * height * 3
     assert frame_at(0.0) != frame_at(0.6)
-    # Past the end of a short clip the last frame is held, never an index error.
-    assert frame_at(3.9) == frame_at(0.99)
+    # Slowed to 65%, then reversed: 0 1 2 3 4 3 2 1 0 1 ...
+    step = 1.0 / (5.0 * render_mod.MIN_CLIP_SPEED)
+    shown = [frame_at((i + 0.5) * step) for i in range(10)]
+    assert len(set(shown[:5])) == 5
+    assert shown[5:9] == shown[3::-1] and shown[9] == shown[1]
+    # Slightly short is simply slowed: every frame once, never turning back.
+    fitted = renderer._base_renderer(
+        ShotVisual("x", frames=frames, frame_rate=5.0), duration=1.25, camera="static", seed=1
+    )
+    assert [fitted((i + 0.5) * 0.25) for i in range(5)] == shown[:5]
+    assert fitted(1.249) == shown[4]
+    single = renderer._base_renderer(
+        ShotVisual("x", frames=frames[:1], frame_rate=5.0), duration=4.0, camera="static", seed=1
+    )
+    assert single(0.0) == single(3.9)
 
 
 def test_caption_carries_a_speaker_label_and_stays_in_frame(renderer):
@@ -2278,6 +2302,8 @@ def test_espeak_voices_cast_distinctly(monkeypatch):
 @pytest.fixture
 def stub_espeak(tmp_path, monkeypatch):
     """A fake espeak-ng on PATH that logs its argv and writes a real wav."""
+    if os.name == "nt":
+        pytest.skip("the stub is a shebang script, which Windows cannot execute")
     binary = tmp_path / "bin" / "espeak-ng"
     binary.parent.mkdir(parents=True, exist_ok=True)
     log = tmp_path / "argv.log"
@@ -4019,18 +4045,21 @@ def test_edit_opens_the_screenplay_and_renders_what_came_back(sandbox):
         "--prompt-file", str(EXAMPLES / "01_screenplay.txt"), "--preset", "draft",
         "--no-render", cwd=sandbox, expect=EXIT_OK,
     )
-    editor = sandbox / "editor.sh"
+    editor = sandbox / "editor.py"
     editor.write_text(
-        "#!/bin/sh\nsed -i'' -e 's/Drive carefully\\./Drive carefully, Jonas./' \"$1\"\n",
+        "import pathlib, sys\n"
+        "path = pathlib.Path(sys.argv[1])\n"
+        "text = path.read_text(encoding='utf-8')\n"
+        "text = text.replace('Drive carefully.', 'Drive carefully, Jonas.')\n"
+        "path.write_text(text, encoding='utf-8')\n",
         encoding="utf-8",
     )
-    editor.chmod(0o755)
 
     done = subprocess.run(
         [sys.executable, "-m", "video_gen", "--json", "--edit", first["id"],
          "--preset", "draft", "--yes"],
         cwd=str(sandbox), capture_output=True, text=True, timeout=900,
-        env={**os.environ, "EDITOR": str(editor)},
+        env={**os.environ, "EDITOR": f'"{sys.executable}" "{editor}"'},
     )
     payload = json.loads(done.stdout)
     assert done.returncode == EXIT_OK, done.stderr
@@ -4044,14 +4073,13 @@ def test_edit_with_no_changes_does_not_re_render(sandbox):
         "--prompt-file", str(EXAMPLES / "01_screenplay.txt"), "--preset", "draft",
         "--no-render", cwd=sandbox, expect=EXIT_OK,
     )
-    editor = sandbox / "noop.sh"
-    editor.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    editor.chmod(0o755)
+    editor = sandbox / "noop.py"
+    editor.write_text("", encoding="utf-8")
 
     done = subprocess.run(
         [sys.executable, "-m", "video_gen", "--json", "--edit", first["id"], "--yes"],
         cwd=str(sandbox), capture_output=True, text=True, timeout=600,
-        env={**os.environ, "EDITOR": str(editor)},
+        env={**os.environ, "EDITOR": f'"{sys.executable}" "{editor}"'},
     )
     payload = json.loads(done.stdout)
     assert done.returncode == EXIT_OK
@@ -4186,3 +4214,326 @@ def test_the_content_hash_does_not_depend_on_the_frame_path(config):
         assert render_mod.content_hash(production, config) == native
     finally:
         fastpath._core = saved
+
+
+# --------------------------------------------------------------------------- #
+# Windows speech
+# --------------------------------------------------------------------------- #
+
+SAPI_LISTING = (
+    "Microsoft David|Male|Adult|409\r\n"
+    "Microsoft Zira|Female|Adult|409\r\n"
+    "Microsoft Hazel|Female|Adult|809;9\r\n"
+    "Microsoft Zira Desktop|Female|Adult|409\r\n"
+    "not a row\r\n"
+)
+
+
+def test_the_sapi_listing_parses_and_collapses_duplicate_performers():
+    rows = sapi.parse_voices(SAPI_LISTING)
+    assert [r["name"] for r in rows] == ["Microsoft David", "Microsoft Zira", "Microsoft Hazel"]
+    assert [r["gender"] for r in rows] == ["male", "female", "female"]
+    assert rows[2]["locale"] == "en_GB"
+
+
+def test_a_voice_from_another_platform_maps_to_one_of_the_right_gender():
+    rows = sapi.parse_voices(SAPI_LISTING)
+    assert sapi.resolve_voice("Microsoft David", "female", rows) == "Microsoft David"
+    chosen = sapi.resolve_voice("Samantha", "female", rows)
+    assert chosen in ("Microsoft Zira", "Microsoft Hazel")
+    assert sapi.resolve_voice("Samantha", "female", rows) == chosen
+    assert sapi.resolve_voice("Samantha", "female", []) == ""
+
+
+def test_sapi_rate_covers_the_documented_scale():
+    assert sapi.sapi_rate(1.0) == 0
+    assert sapi.sapi_rate(3.0) == 10 and sapi.sapi_rate(1 / 3) == -10
+    assert sapi.sapi_rate(100.0) == 10
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="SAPI is Windows only")
+def test_windows_speaks_awkward_text_literally_and_audibly(tmp_path):
+    speech = SpeechSynthesizer(allow_neural=False)
+    assert speech.command == sapi.COMMAND
+    marker = tmp_path / "injected"
+    text = f'He said "less < more" $(New-Item \'{marker}\') & left the café.'
+    path, duration = speech.speak(text, VoiceProfile(voice="Samantha", gender="female"),
+                                  tmp_path / "a.wav")
+    assert speech.voiced_lines == 1 and speech.silent_lines == 0, speech.failures
+    assert duration > 1.0 and float(np.abs(read_wav(path)[0]).max()) > 0.1
+    assert not marker.exists(), "dialogue was executed as PowerShell"
+
+
+def test_installing_torch_does_not_give_every_character_one_voice(tmp_path, monkeypatch):
+    speech = SpeechSynthesizer()
+    speech.command = "say"
+    spoken = []
+
+    def engine(name):
+        def speak(text, voice, out_path):
+            spoken.append(name)
+            return speech.silence(out_path, 1.0)
+        return speak
+
+    monkeypatch.setattr(speech, "_speak_system", engine("system"))
+    monkeypatch.setattr(speech, "_speak_neural", engine("neural"))
+    speech.speak("Hello.", VoiceProfile(voice="Samantha"), tmp_path / "a.wav")
+    speech.speak("Hello.", VoiceProfile(), tmp_path / "b.wav")
+    assert spoken == ["system", "neural"]
+
+
+def test_editor_commands_keep_windows_paths():
+    split = cli.split_command
+    assert split(r"C:\Tools\edit.exe --wait", windows=True) == [r"C:\Tools\edit.exe", "--wait"]
+    assert split(r'"C:\Program Files\e.exe" -w', windows=True) == [r"C:\Program Files\e.exe", "-w"]
+    assert split("code --wait", windows=False) == ["code", "--wait"]
+
+
+@pytest.mark.slow
+def test_a_legacy_code_page_does_not_crash_the_cli(sandbox):
+    done = subprocess.run(
+        [sys.executable, "-m", "video_gen", "a 10s advert for a bike shop",
+         "--no-render", "--yes"],
+        cwd=str(sandbox), capture_output=True, timeout=120,
+        env={**os.environ, "PYTHONIOENCODING": "cp1252"},
+    )
+    assert done.returncode == EXIT_OK, done.stderr.decode("cp1252")
+    assert b"Accepted" in done.stdout
+
+
+# --------------------------------------------------------------------------- #
+# Wan
+#
+# The model itself is exercised by `verify_backends.py --backend wan`. Here a
+# stand-in for sd-cli proves the command, the cache and every failure path.
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def fake_wan(tmp_path, monkeypatch):
+    """An installed-looking Wan whose sd-cli writes numbered frames."""
+    folder = tmp_path / "models"
+    folder.mkdir()
+    for asset in wan.MODELS:
+        (folder / asset.filename).write_bytes(b"x")
+    binary = tmp_path / "sd-cli.exe"
+    binary.write_bytes(b"x")
+    monkeypatch.setenv(wan.ENV_MODELS, str(folder))
+    monkeypatch.setenv(wan.ENV_BINARY, str(binary))
+    monkeypatch.setattr(wan, "data_dir", lambda: tmp_path / "data")
+    wan.GpuGuard(tmp_path / "data" / "gpu.json").calibrate(wan.PROBE_REFERENCE)
+    state = SimpleNamespace(calls=[], code=0, error=b"ErrorOutOfDeviceMemory", log=b"ok")
+
+    def run(command, **kwargs):
+        state.calls.append(command)
+        state.env = kwargs["env"]
+        kwargs["stdout"].write(state.error if state.code else state.log)
+        for index in range(1 if state.code else 5):
+            pattern = command[command.index("--output") + 1]
+            Image.new("RGB", (64, 36), (index * 40, 0, 0)).save(pattern % index)
+        return SimpleNamespace(returncode=state.code)
+
+    monkeypatch.setattr(wan.subprocess, "run", run)
+    return state
+
+
+def test_wan_is_never_chosen_automatically(fake_wan, config):
+    registry = default_registry(config)
+    assert WanBackend(config).available()
+    assert registry.select().name != "wan"
+    assert registry.select("wan").name == "wan"
+
+
+def test_wan_says_what_is_missing(tmp_path, monkeypatch):
+    monkeypatch.setenv(wan.ENV_MODELS, str(tmp_path))
+    monkeypatch.setenv(wan.ENV_BINARY, str(tmp_path / "nope"))
+    backend = WanBackend()
+    assert not backend.available() and backend.capabilities() == set()
+    assert "--setup-wan" in backend.describe() and "sd-cli" in backend.describe()
+
+
+@pytest.mark.parametrize("frame", [(854, 480), (480, 854), (720, 720), (1680, 720), (576, 720)])
+@pytest.mark.parametrize("preset", sorted(PRESETS))
+def test_wan_sizes_suit_the_model(frame, preset):
+    budget = wan.BUDGETS[preset]
+    width, height = wan.clip_size(frame, budget["pixels"])
+    assert width % 16 == 0 and height % 16 == 0
+    assert abs(width / height - frame[0] / frame[1]) < 0.09
+    for seconds in (0.0, 1.6, 2.4, 60.0):
+        count = wan.clip_frames(seconds, budget["max_frames"])
+        assert wan.clip_tokens((width, height), count) <= wan.MAX_TOKENS
+        assert count % 4 == 1 and wan.MIN_FRAMES <= count <= budget["max_frames"]
+
+
+def test_wan_clips_are_cached_by_content(fake_wan, config):
+    backend = WanBackend(config)
+    first = backend.render(request_for(style="realistic"))
+    assert first.is_motion and len(first.frames) == 5 and first.frame_rate == 16
+    reds = [f.getpixel((0, 0))[0] for f in first.frames]
+    assert np.allclose(reds, [0, 40, 80, 120, 160], atol=3), reds
+    backend.render(request_for(style="realistic"))
+    assert len(fake_wan.calls) == 1, "an identical shot was generated twice"
+    backend.render(request_for(style="realistic", seed=999))
+    assert len(fake_wan.calls) == 2
+    command = fake_wan.calls[0]
+    assert "<lora:" in command[command.index("--prompt") + 1]
+    assert fake_wan.env["GGML_VK_DISABLE_COOPMAT"] == "1"
+
+
+def test_a_failed_wan_clip_is_reported_and_never_cached(fake_wan, config):
+    fake_wan.code = 1
+    with pytest.raises(RuntimeError, match="ErrorOutOfDeviceMemory"):
+        WanBackend(config).render(request_for())
+    clips = wan.data_dir() / "clips"
+    assert [p for p in clips.iterdir() if p.is_dir()] == []
+
+
+def test_a_briefly_locked_folder_does_not_lose_a_clip(tmp_path, monkeypatch):
+    """Seen for real: a scanner held the new frames and the rename was refused."""
+    source = tmp_path / "part"
+    source.mkdir()
+    real, tries = Path.replace, []
+
+    def locked(self, target):
+        tries.append(target)
+        if len(tries) < 3:
+            raise PermissionError(5, "Access is denied")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", locked)
+    monkeypatch.setattr(wan.time, "sleep", lambda seconds: None)
+    wan._rename(source, tmp_path / "clip")
+    assert (tmp_path / "clip").is_dir() and len(tries) == 3
+
+
+def test_a_gpu_reset_stops_wan_for_the_rest_of_the_film(fake_wan, config):
+    """Retrying after a driver reset once blue-screened the machine."""
+    fake_wan.code, fake_wan.error = 1, b"vk::Queue::submit: ErrorDeviceLost"
+    backend = WanBackend(config)
+    for seed in (1, 2, 3):
+        with pytest.raises(RuntimeError):
+            backend.render(request_for(seed=seed))
+    assert len(fake_wan.calls) == 1
+
+
+def _tokens(command):
+    width, height, frames = (
+        int(command[command.index(flag) + 1]) for flag in ("--width", "--height", "--video-frames")
+    )
+    return wan.clip_tokens((width, height), frames)
+
+
+def test_an_oversized_budget_is_shrunk_before_it_reaches_the_gpu(fake_wan, config, monkeypatch):
+    monkeypatch.setitem(wan.BUDGETS, "draft", {"pixels": 832 * 480, "max_frames": 81})
+    backend = WanBackend(config)
+    backend.render(request_for(duration=5.0))
+    assert _tokens(fake_wan.calls[0]) <= wan.MAX_TOKENS
+    with pytest.raises(RuntimeError, match="could reset the GPU"):
+        backend._generate([], config.cache_dir / "x", 32760)
+    assert len(fake_wan.calls) == 1
+
+
+@pytest.mark.parametrize("speed, slowdown", [(b"4.50s/it", 1), (b"18.00s/it", 4), (b"3.00it/s", 1)])
+def test_a_new_machine_is_timed_and_a_slower_gpu_gets_smaller_clips(
+    fake_wan, config, speed, slowdown
+):
+    config.preset = "standard"
+    backend = WanBackend(config)
+    backend.guard.path.unlink()
+    fake_wan.log = b"  |==| 1/2 -  99.00s/it\r  |====| 2/2 -  " + speed
+    backend.render(request_for(duration=4.0))
+    probe, shot = fake_wan.calls
+    assert _tokens(probe) == 2550
+    # Dispatch time goes with tokens squared, so this holds it under the
+    # watchdog with the same margin on every machine.
+    assert _tokens(shot) ** 2 * slowdown <= wan.MAX_TOKENS ** 2
+    backend.render(request_for(duration=4.0, seed=5))
+    assert len(fake_wan.calls) == 3, "the probe ran twice"
+
+
+def test_a_machine_that_cannot_be_timed_is_not_guessed_at(fake_wan, config):
+    backend = WanBackend(config)
+    backend.guard.path.unlink()
+    with pytest.raises(RuntimeError, match="could not time this GPU"):
+        backend.render(request_for())
+    assert len(fake_wan.calls) == 1
+
+
+def test_a_crash_mid_clip_is_remembered_after_the_restart(fake_wan, config, monkeypatch):
+    guard = WanBackend(config).guard
+    guard.begin(13200)
+    # Merely interrupted: the machine is still up, so nothing was proved.
+    assert guard.limit() == wan.MAX_TOKENS
+    now = time.time()
+    monkeypatch.setattr(wan.time, "time", lambda: now + 600)
+    monkeypatch.setattr(wan.time, "monotonic", lambda: 60.0)
+    assert guard.limit() == 6600
+    assert guard.limit() == 6600, "one crash was counted twice"
+
+
+def test_a_gpu_reset_shrinks_clips_on_later_runs_too(fake_wan, config):
+    fake_wan.code, fake_wan.error = 1, b"ErrorDeviceLost"
+    with pytest.raises(RuntimeError):
+        WanBackend(config).render(request_for(duration=5.0))
+    failed = _tokens(fake_wan.calls[0])
+    assert WanBackend(config).guard.limit() == failed // 2
+    fake_wan.code = 0
+    WanBackend(config).render(request_for(duration=5.0))
+    assert _tokens(fake_wan.calls[1]) <= failed // 2
+
+
+def test_a_fallback_shot_is_recorded_and_retried_next_time(fake_wan, config):
+    """A stand-in used to be cached under the failing backend's own key, so one
+    bad run replaced its pictures permanently, and the film claimed success."""
+    config.backend = "wan"
+    production = sample_production()
+    shot = production.shots[0]
+    fake_wan.code = 1
+    with FilmRenderer(config) as film:
+        assert film.shot_visual(production, shot, 2.0).backend == "procedural"
+        assert film.fallback_shots == [shot.index]
+    fake_wan.code = 0
+    with FilmRenderer(config) as film:
+        assert film.shot_visual(production, shot, 2.0).backend == "wan"
+        assert film.fallback_shots == []
+
+
+def test_resume_does_not_accept_a_film_with_stand_in_shots(config, tmp_path):
+    production = sample_production()
+    output = tmp_path / "film.mp4"
+    output.write_bytes(b"x")
+    record = {"output": str(output), "content_hash": content_hash(production, config)}
+    production.renders = [record]
+    assert is_current(production, config, output)
+    record["fallback_shots"] = [1]
+    assert not is_current(production, config, output)
+
+
+class _Response(io.BytesIO):
+    status = 206
+
+
+def test_wan_downloads_resume_and_are_verified(tmp_path, monkeypatch):
+    body = b"0123456789" * 50
+    asset = wan.Asset("m.bin", "https://example.invalid/m", len(body),
+                      hashlib.sha256(body).hexdigest())
+    asked = []
+
+    def urlopen(request, timeout):
+        asked.append(request.get_header("Range"))
+        start = int(asked[-1][6:-1]) if asked[-1] else 0
+        return _Response(body[start:])
+
+    monkeypatch.setattr(wan.urllib.request, "urlopen", urlopen)
+    quiet = lambda message: None  # noqa: E731
+    (tmp_path / "m.bin.part").write_bytes(body[:100])
+    assert wan.download(asset, tmp_path, quiet).read_bytes() == body
+    assert asked == ["bytes=100-"]
+    wan.download(asset, tmp_path, quiet)
+    assert len(asked) == 1, "a complete file was fetched again"
+
+    (tmp_path / "m.bin").unlink()
+    (tmp_path / "m.bin.part").write_bytes(b"corrupt!" * 10)
+    with pytest.raises(RuntimeError, match="checksum"):
+        wan.download(asset, tmp_path, quiet)
+    assert list(tmp_path.iterdir()) == []

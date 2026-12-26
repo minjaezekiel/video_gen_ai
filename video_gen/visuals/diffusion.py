@@ -185,11 +185,17 @@ class DiffusionBackend:
         try:
             from diffusers import AutoPipelineForText2Image
 
-            # fp16 only helps on CUDA: on CPU it is emulated and slower, and MPS
-            # needs fp32 for several of the SD ops.
-            dtype = torch.float16 if self.device == "cuda" else torch.float32
+            # MPS needs fp32 for several of the SD ops. On CPU fp16 is emulated and
+            # slow, but bf16 is not, and halving the weights is what lets the
+            # model load at all on an 8 GB machine.
+            dtype = {"cuda": torch.float16, "mps": torch.float32}.get(self.device, torch.bfloat16)
             pipe = AutoPipelineForText2Image.from_pretrained(
-                model_id, torch_dtype=dtype, safety_checker=None, requires_safety_checker=False
+                model_id,
+                torch_dtype=dtype,
+                # The half-size files: every base in PRESETS publishes them.
+                variant="fp16",
+                safety_checker=None,
+                requires_safety_checker=False,
             ).to(self.device)
             pipe.set_progress_bar_config(disable=True)
             try:

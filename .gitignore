@@ -19,6 +19,7 @@ rust/target/
 output/
 .cache/
 *.mp4
+!docs/*.mp4
 
 # scripts in video_scripts/ ARE tracked on purpose -- they are the record of
 # what was generated. Only the self-test's throwaway script is ignored.

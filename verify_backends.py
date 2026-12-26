@@ -10,6 +10,7 @@ run. Take it to a machine with a GPU (or Apple Silicon) and:
     python verify_backends.py            # probe + still render
     python verify_backends.py --motion   # also try a motion clip
     python verify_backends.py --full     # also render a complete short film
+    python verify_backends.py --backend wan   # Wan instead; see --setup-wan
 
 It writes samples to ``verify_out/`` and prints a pass/fail line per capability.
 Report failures against the tier they belong to -- a machine without the VRAM
@@ -47,14 +48,20 @@ def main(argv=None) -> int:
     parser.add_argument("--motion", action="store_true", help="also try a motion clip")
     parser.add_argument("--full", action="store_true", help="also render a whole short film")
     parser.add_argument("--preset", default="draft")
+    parser.add_argument("--backend", choices=("diffusion", "wan"), default="diffusion",
+                        help="which model backend to verify")
     args = parser.parse_args(argv)
     OUT.mkdir(exist_ok=True)
 
     from video_gen import GenerationConfig
     from video_gen.visuals import CharacterRef, ShotRequest, default_registry
     from video_gen.visuals.diffusion import DiffusionBackend
+    from video_gen.visuals.wan import WanBackend
 
-    config = GenerationConfig(preset=args.preset, output_dir=OUT, cache_dir=OUT / ".cache")
+    config = GenerationConfig(
+        preset=args.preset, style="realistic", backend=args.backend,
+        output_dir=OUT, cache_dir=OUT / ".cache",
+    )
     results = {}
 
     print("=" * 70)
@@ -65,9 +72,9 @@ def main(argv=None) -> int:
         print(f"  {row['name']:<12} available={row['available']}  {row['capabilities']}")
         print(f"      {row['detail']}")
 
-    backend = DiffusionBackend(config)
+    backend = WanBackend(config) if args.backend == "wan" else DiffusionBackend(config)
     if not backend.available():
-        print("\nDiffusion backend is unavailable here; nothing further to verify.")
+        print(f"\nThe {args.backend} backend is unavailable here; nothing further to verify.")
         print(f"  reason: {backend.describe()}")
         return 1
 
@@ -80,6 +87,7 @@ def main(argv=None) -> int:
             steps=int(config.preset_data["steps"]),
             guidance=float(config.preset_data["guidance"]),
             negative_prompt=str(config.preset_data["negative_prompt"]),
+            style=config.style,
         )
         base.update(kwargs)
         return ShotRequest(**base)
@@ -90,7 +98,8 @@ def main(argv=None) -> int:
         visual.image.save(path)
         return f"-> {path} ({visual.image.size[0]}x{visual.image.size[1]})"
 
-    results["STILL"] = check("STILL: text to image", still)
+    if args.backend == "diffusion":
+        results["STILL"] = check("STILL: text to image", still)
 
     def determinism():
         a = backend.render(request(seed=99)).image
@@ -101,7 +110,8 @@ def main(argv=None) -> int:
             raise AssertionError("same seed produced different images")
         return "same seed reproduces the same frame"
 
-    results["DETERMINISM"] = check("DETERMINISM: seeded reproducibility", determinism)
+    if args.backend == "diffusion":
+        results["DETERMINISM"] = check("DETERMINISM: seeded reproducibility", determinism)
 
     def identity():
         reference = OUT / "reference.png"
@@ -123,18 +133,27 @@ def main(argv=None) -> int:
             raise AssertionError("IP-Adapter did not engage; check the load warning above")
         return f"-> {path}"
 
-    results["IDENTITY"] = check("IDENTITY: IP-Adapter conditioning", identity)
+    if args.backend == "diffusion":
+        results["IDENTITY"] = check("IDENTITY: IP-Adapter conditioning", identity)
 
-    if args.motion:
+    # Moving clips are all Wan does, so there it is not optional.
+    if args.motion or args.backend == "wan":
         def motion():
+            import numpy as np
+
             visual = backend.render(request(want_motion=True, duration=2.0, fps=8))
             if not visual.is_motion:
                 raise AssertionError("backend returned a still; MOTION is not really available")
+            first, last = (np.asarray(visual.frames[i], dtype=float) for i in (0, -1))
+            if np.abs(first - last).mean() < 1.0:
+                raise AssertionError("the clip does not move")
+            if first.std() < 8.0:
+                raise AssertionError("the picture is blank")
             for index, frame in enumerate(visual.frames):
                 frame.save(OUT / f"motion_{index:02d}.png")
             return f"-> {len(visual.frames)} frames in {OUT}/"
 
-        results["MOTION"] = check("MOTION: AnimateDiff clip", motion)
+        results["MOTION"] = check("MOTION: a moving clip", motion)
 
     if args.full:
         def film():
@@ -150,9 +169,11 @@ def main(argv=None) -> int:
             cast_production(production.cast, discover_voices())
             with FilmRenderer(config) as renderer:
                 path = renderer.render(production, OUT / "film.mp4")
+                if renderer.fallback_shots:
+                    raise AssertionError(f"shots {renderer.fallback_shots} fell back")
             return f"-> {path}"
 
-        results["FILM"] = check("FILM: full render through the diffusion backend", film)
+        results["FILM"] = check("FILM: full render through the backend", film)
 
     print("\n" + "=" * 70)
     for label, passed in results.items():

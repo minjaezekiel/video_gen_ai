@@ -40,7 +40,7 @@ Read `capabilities` from the result before planning any work:
 | `capabilities.native_accelerator` | renders are ~1.5x slower. Normal; nothing is unavailable. |
 
 `voices.castable` is how many distinct voices exist here: 26 on macOS, up to 36
-on Linux with espeak-ng, 0 with no synthesiser at all.
+on Linux with espeak-ng, 3 on a stock Windows, 0 with no synthesiser at all.
 
 ## The contract
 
@@ -257,6 +257,11 @@ is there; the pure-Python path is the default and produces the same pixels.
 - **Character likeness and motion need `--preset quality`.** IP-Adapter and the
   AnimateDiff adapter are SD1.5-only, and `draft`/`standard` load SD-Turbo, so
   `--doctor` will not offer those tiers there.
+- `--backend wan` draws realistic moving shots on a local GPU after
+  `--setup-wan` (5.3 GB). It takes minutes per shot, so set a long timeout and
+  ask the user before using it: it loads the GPU heavily. Check `fallback_shots`
+  in the payload, which lists shots Wan failed on and that were drawn
+  procedurally instead.
 - The Stable Diffusion path needs `pip install -r requirements-ml.txt` and has
   never been executed on the development machine. Treat it as untested until
   `verify_backends.py` passes on your hardware. Do not promise a user output
