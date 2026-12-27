@@ -17,6 +17,23 @@ Each ships as `.svg` (source, scales to any size) plus `256`, `512` and
 `1024` px PNGs. `05-wordmark.png` is the horizontal lockup (currently built
 on `logo-b`; edit the script to swap).
 
+**Upload `logo-<x>.png` (512x512).** Its corners are transparent, so it sits
+correctly on a light or a dark card. `logo-<x>-square.png` is the same mark
+full-bleed with no rounding -- use that one instead if the platform applies
+its own corner radius, otherwise the rounding doubles up and looks wrong.
+
+## Agensi requirements
+
+| requirement | what to upload | status |
+|---|---|---|
+| Logo: square, 512x512, max 5 MB | `logo-b.png` | 512x512, 0.04 MB |
+| Screenshots: up to 6, max 10 MB each | `01`-`04` below, in order | 4 images, largest 1.7 MB |
+| Cover (first screenshot) | `01-hero.png` | 3200x1800, 16:9 |
+| Demo video: MP4/WebM, max 50 MB | `../the-boy-and-the-cat.mp4` | MP4, 8.5 MB, 32 s |
+
+`05-wordmark.png` is **not** a screenshot -- it is for a header or README, not
+the gallery. That leaves two of the six screenshot slots free.
+
 ## Screenshots
 
 | file | what it shows |
