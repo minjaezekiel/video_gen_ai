@@ -21,9 +21,25 @@ output/
 *.mp4
 !docs/*.mp4
 
-# scripts in video_scripts/ ARE tracked on purpose -- they are the record of
-# what was generated. Only the self-test's throwaway script is ignored.
-video_scripts/self-test.md
+# Scripts in video_scripts/ and records in characters/ ARE tracked on purpose:
+# they are the record of what was generated. The ones already committed stay
+# committed -- a .gitignore entry never untracks a tracked file -- so these two
+# patterns only hide *new* ones.
+#
+# That is deliberate. Any trial render drops a screenplay here and a .md per
+# character, and those are throwaway: without them ignored, `git status` is
+# dirty after every experiment and the junk gets committed by accident.
+#
+# To keep a production you actually want, add it by hand:
+#
+#     git add -f video_scripts/<id>.md characters/<name>.md
+#
+# Note video_scripts/INDEX.md is tracked and rewritten by every render, so it
+# will still show as modified after a trial. `git checkout -- video_scripts/`
+# puts it back.
+video_scripts/*.md
+!video_scripts/INDEX.md
+characters/*.md
 
 # Hosted provider config. It names which paid services are switched on and
 # may contain an inline key, so it is the user's, never the repository's.
