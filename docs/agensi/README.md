@@ -5,22 +5,20 @@ Nothing is a mockup.
 
 ## Logo
 
-Three concepts, same palette. Pick one and delete the other two.
+The mark is a film frame holding a terminal prompt: it says *film* and
+*command line* at once, which is what the tool is. It stays readable down to
+32 px.
 
-| file | concept |
+| file | use |
 |---|---|
-| `logo-a.*` | play triangle + voice waveform — most universally legible |
-| `logo-b.*` | film frame + terminal prompt — says "film" *and* "command line" |
-| `logo-c.*` | speech bubble + play — says "video that talks" |
+| `logo-b.png` | **upload this** — 512x512, transparent corners, sits on a light or dark card |
+| `logo-b-square.png` | same mark full-bleed, no rounding — use if the platform rounds icons itself, or the radius doubles up |
+| `logo-b-256.png`, `logo-b-1024.png` | other sizes |
+| `logo-b.svg`, `logo-b-square.svg` | source, scales to anything |
+| `05-wordmark.png` | horizontal lockup, 2400x600 — for a README or page header, **not** the screenshot gallery |
 
-Each ships as `.svg` (source, scales to any size) plus `256`, `512` and
-`1024` px PNGs. `05-wordmark.png` is the horizontal lockup (currently built
-on `logo-b`; edit the script to swap).
-
-**Upload `logo-<x>.png` (512x512).** Its corners are transparent, so it sits
-correctly on a light or a dark card. `logo-<x>-square.png` is the same mark
-full-bleed with no rounding -- use that one instead if the platform applies
-its own corner radius, otherwise the rounding doubles up and looks wrong.
+Concepts A (play + waveform) and C (speech bubble + play) were dropped. They
+are in the history if they are ever wanted: `git log --diff-filter=D -- docs/agensi`.
 
 ## Agensi requirements
 
